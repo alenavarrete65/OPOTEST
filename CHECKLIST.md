@@ -126,6 +126,11 @@ que las note un usuario.
 - [ ] El aviso de "han pasado X días desde tu última copia" desaparece nada más
       exportar una nueva.
 
+## Apuntes por tema y PNG
+- [ ] "📖 Apuntes de un tema (PDF)" genera un PDF con todas las preguntas del tema, respuestas y explicaciones.
+- [ ] El contador del modal coincide con las preguntas del PDF y el PDF se lee bien impreso en B/N.
+- [ ] "🧾 PNG con respuesta" en una tarjeta del Banco funciona a la primera (compartir o descargar).
+
 ## Multidispositivo (si tienes forma de probarlo)
 - [ ] Un cambio hecho en el banco desde un dispositivo aparece en otro al recargar.
 - [ ] El tema (oscuro/claro/automático por hora) se recuerda en cada dispositivo

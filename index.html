@@ -2807,33 +2807,48 @@ function loadHtml2Canvas(){
   });
   return html2canvasLoading;
 }
+const pngCache = new Map();   // id+modo -> Blob ya generado (el 2º intento es instantáneo y conserva el gesto del usuario)
+let pngBusy = false;
 async function exportQuestionPNG(q, withAnswer){
   if(!isAdmin){ showToast('Solo los administradores pueden exportar preguntas.'); return; }
-  showToast(withAnswer ? 'Generando imagen de la solución…' : 'Generando imagen…');
+  if(pngBusy){ showToast('Ya se está generando una imagen, espera un momento…'); return; }
+  pngBusy = true;
+  const clave = (q.id||'')+'|'+(withAnswer?1:0)+'|'+(q.actualizado||0);
+  const filename = 'opotest-pregunta-'+(q.id||Date.now())+(withAnswer?'-solucion':'')+'.png';
   let node = null;
   try{
-    await loadHtml2Canvas();
-    node = buildQuestionExportNode(q, withAnswer);
-    document.body.appendChild(node);
-    if(document.fonts && document.fonts.ready) await document.fonts.ready;
-    const canvas = await window.html2canvas(node, { backgroundColor: exportPalette().fondo, scale:2, useCORS:true });
-    const blob = await new Promise(res=> canvas.toBlob(res, 'image/png'));
-    if(!blob) throw new Error('No se pudo generar el PNG.');
-    const filename = 'opotest-pregunta-'+(q.id||Date.now())+(withAnswer?'-solucion':'')+'.png';
-    const file = new File([blob], filename, { type:'image/png' });
-    if(navigator.canShare && navigator.canShare({ files:[file] })){
-      try{ await navigator.share({ files:[file], title: withAnswer ? 'Solución OpoTest' : 'Pregunta OpoTest' }); return; }
-      catch(shareErr){ if(shareErr && shareErr.name==='AbortError') return; /* si falla el share, seguimos con la descarga */ }
+    let blob = pngCache.get(clave);
+    if(!blob){
+      showToast(withAnswer ? 'Generando imagen de la solución…' : 'Generando imagen…');
+      await loadHtml2Canvas();
+      node = buildQuestionExportNode(q, withAnswer);
+      document.body.appendChild(node);
+      if(document.fonts && document.fonts.ready) await document.fonts.ready;
+      // esperar a que carguen las imágenes de la pregunta para que no salgan en blanco
+      await Promise.all([...node.querySelectorAll('img')].map(im=> im.complete ? null : new Promise(r=>{ im.onload = im.onerror = r; })));
+      const canvas = await window.html2canvas(node, { backgroundColor: exportPalette().fondo, scale:2, useCORS:true });
+      blob = await new Promise(res=> canvas.toBlob(res, 'image/png'));
+      if(!blob) throw new Error('No se pudo generar el PNG.');
+      if(pngCache.size>20) pngCache.delete(pngCache.keys().next().value);
+      pngCache.set(clave, blob);
     }
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a'); a.href = url; a.download = filename;
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    setTimeout(()=> URL.revokeObjectURL(url), 4000);
-    showToast('Imagen descargada ✓');
+    const file = new File([blob], filename, { type:'image/png' });
+    // En móvil se intenta compartir; si el navegador ya no considera que haya un gesto del usuario
+    // (la generación tarda), se descarga directamente en vez de fallar y obligar a repetir.
+    let compartido = false;
+    if(navigator.canShare && navigator.canShare({ files:[file] }) && (!navigator.userActivation || navigator.userActivation.isActive)){
+      try{ await navigator.share({ files:[file], title: withAnswer ? 'Solución OpoTest' : 'Pregunta OpoTest' }); compartido = true; }
+      catch(shareErr){ if(shareErr && shareErr.name==='AbortError') return; }
+    }
+    if(!compartido){
+      descargarBlob(blob, filename);
+      showToast('Imagen descargada ✓');
+    }
   }catch(err){
     console.error(err);
     showToast(err.message || 'No se pudo exportar la imagen.');
   }finally{
+    pngBusy = false;
     if(node && node.parentNode) node.parentNode.removeChild(node);
   }
 }
@@ -4973,7 +4988,7 @@ function renderReportesPanel(body){
   body.appendChild(panel);
 }
 function renderTestsBanco(body){
-  if(isAdmin) renderReportesPanel(body);
+  if(isAdmin){ renderReportesPanel(body); loadHtml2Canvas().catch(()=>{}); } // precarga para que el PNG salga a la primera
   const questions = state.testBank.questions;
   const trash = getTestBankTrash();
   let bancoVisibleCount = TESTBANCO_PAGE_SIZE; // paginación simple: se resetea al cambiar de filtro
@@ -5008,6 +5023,13 @@ function renderTestsBanco(body){
     selBtn.title = 'Elige varias preguntas para sacar sus PNG en lote o generar un test imprimible en PDF';
     selBtn.onclick = ()=>{ testsBancoSelModo = !testsBancoSelModo; renderTests(); };
     btnGroup.appendChild(selBtn);
+    if(isAdmin){
+      const temaPdfBtn = document.createElement('button'); temaPdfBtn.type='button'; temaPdfBtn.className='btn ghost small';
+      temaPdfBtn.textContent = '📖 Apuntes de un tema (PDF)';
+      temaPdfBtn.title = 'Elige un tema y genera un PDF con todas sus preguntas, respuestas y explicaciones para imprimir';
+      temaPdfBtn.onclick = openTemaPDFModal;
+      btnGroup.appendChild(temaPdfBtn);
+    }
   }
   const trashBtn = document.createElement('button'); trashBtn.type='button'; trashBtn.className='btn ghost small';
   trashBtn.textContent = testsBancoFiltro.papelera ? '← Volver al banco' : `🗑 Papelera (${trash.length})`;
@@ -5150,6 +5172,12 @@ function renderTestsBanco(body){
       const editBtn = document.createElement('button'); editBtn.type='button'; editBtn.textContent='Editar';
       editBtn.onclick = (e)=>{ e.stopPropagation(); openTestEditModal(q); };
       actions.appendChild(editBtn);
+      if(isAdmin){
+        const pngBtn = document.createElement('button'); pngBtn.type='button'; pngBtn.textContent='🧾 PNG con respuesta';
+        pngBtn.title = 'Exportar esta pregunta como imagen con la respuesta y la explicación';
+        pngBtn.onclick = (e)=>{ e.stopPropagation(); exportQuestionPNG(q, true); };
+        actions.appendChild(pngBtn);
+      }
       const delBtn = document.createElement('button'); delBtn.type='button'; delBtn.textContent='Eliminar';
       delBtn.onclick = (e)=>{
         e.stopPropagation();
@@ -5412,6 +5440,169 @@ function openTestImprimibleModal(qs){
   const si = document.createElement('button'); si.type = 'button'; si.className = 'btn'; si.textContent = 'Generar PDF';
   si.onclick = ()=>{ cerrar(); exportarTestImprimiblePDF(qs, opt); };
   row.appendChild(no); row.appendChild(si); box.appendChild(row);
+  document.body.appendChild(overlay);
+}
+
+/* ===== PDF de apuntes por tema: todas las preguntas de un tema con su respuesta y explicación ===== */
+function preguntasDeTema(cat, tema, subtema){
+  return state.testBank.questions.filter(q=>{
+    if(q.categoria!==cat) return false;
+    if(tema && Number(q.tema)!==Number(tema)) return false;
+    if(subtema && Number(q.subtema)!==Number(subtema)) return false;
+    return true;
+  }).sort((a,b)=> (Number(a.subtema)||0)-(Number(b.subtema)||0) || (a.creado||0)-(b.creado||0));
+}
+async function exportarTemaPDF(cat, tema, subtema, opts){
+  if(!isAdmin){ showToast('Solo los administradores pueden generar este PDF.'); return; }
+  if(!pdfLibDisponible()){ showToast('No se pudo generar el PDF: la librería no está disponible sin conexión.'); return; }
+  opts = opts || {};
+  const lista = preguntasDeTema(cat, tema, subtema);
+  if(!lista.length){ showToast('No hay preguntas en ese tema.'); return; }
+  showToast('Generando el PDF del tema…');
+  const { PDFDocument, StandardFonts, rgb } = PDFLib;
+  const fecha = new Date().toLocaleDateString('es-ES');
+  const LETRAS = 'ABCDEFGHIJ';
+  const temaObj = tema ? testCatTemaObj(cat, Number(tema)) : null;
+  const subs = tema ? testCatSubtemas(cat, Number(tema)) : [];
+  const titulo = testCatLabel(cat)+(temaObj ? ' - '+temaObj.nombre : '')+(subtema ? ' - '+(subs[Number(subtema)-1]||'Subtema '+subtema) : '');
+  const compacto = !!opts.compacto;
+  const S = compacto ? { q:9, o:8.5, e:8, gap:1.5, sep:5, M:34 } : { q:10.5, o:9.5, e:8.5, gap:2.5, sep:9, M:44 };
+  try{
+    const doc = await PDFDocument.create();
+    const fR = await doc.embedFont(StandardFonts.Helvetica), fB = await doc.embedFont(StandardFonts.HelveticaBold), fI = await doc.embedFont(StandardFonts.HelveticaOblique);
+    const W = 595.28, H = 841.89, M = S.M, CW = W - 2*M;
+    const negro = rgb(0,0,0), gris = rgb(0.35,0.35,0.35);
+    let page = doc.addPage([W,H]), y = H - M;
+    const ensure = h=>{ if(y - h < M + 14){ page = doc.addPage([W,H]); y = H - M; } };
+    const lineas = (texto, font, size, ancho)=>{
+      const out = []; let cur = '';
+      String(pdfSafe(texto)).split(/\s+/).filter(Boolean).forEach(w=>{
+        let pr = cur ? cur+' '+w : w;
+        if(font.widthOfTextAtSize(pr,size) <= ancho){ cur = pr; return; }
+        if(cur) out.push(cur);
+        // palabra más larga que la línea: se parte
+        while(font.widthOfTextAtSize(w,size) > ancho && w.length>1){
+          let k = w.length; while(k>1 && font.widthOfTextAtSize(w.slice(0,k),size) > ancho) k--;
+          out.push(w.slice(0,k)); w = w.slice(k);
+        }
+        cur = w;
+      });
+      if(cur) out.push(cur);
+      return out.length ? out : [''];
+    };
+    const escribir = (texto, o)=>{
+      o = o||{}; const font = o.font||fR, size = o.size||S.q, x = o.x!=null?o.x:M, ancho = o.ancho||(CW-(x-M)), gap = o.gap!=null?o.gap:S.gap;
+      lineas(texto, font, size, ancho).forEach(l=>{ ensure(size+gap); page.drawText(l,{ x, y:y-size, size, font, color:o.color||negro }); y -= size+gap; });
+    };
+    const embedImagen = async durl=>{
+      try{
+        const m = /^data:image\/(png|jpe?g);base64,(.+)$/i.exec(durl||''); if(!m) return null;
+        const bin = atob(m[2]); const bytes = new Uint8Array(bin.length);
+        for(let i=0;i<bin.length;i++) bytes[i] = bin.charCodeAt(i);
+        return /png/i.test(m[1]) ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
+      }catch(e){ return null; }
+    };
+    escribir(titulo, { font:fB, size:14, gap:4 });
+    escribir(fecha+' - '+lista.length+' pregunta'+(lista.length===1?'':'s')+' - la respuesta correcta va en negrita con [correcta]', { size:8.5, color:gris, gap:6 });
+    page.drawLine({ start:{x:M,y:y}, end:{x:W-M,y:y}, thickness:0.5, color:gris }); y -= 8;
+    let subActual = null;
+    for(let i=0;i<lista.length;i++){
+      const q = lista[i], tipo = qTipo(q), n = i+1;
+      if(!subtema && subs.length && (q.subtema||0)!==subActual){
+        subActual = q.subtema||0;
+        ensure(34); y -= 4;
+        escribir(subActual ? (subs[subActual-1]||'Subtema '+subActual) : 'Sin subtema', { font:fB, size:S.q+1, gap:3 });
+        page.drawLine({ start:{x:M,y:y+1}, end:{x:W-M,y:y+1}, thickness:0.3, color:gris }); y -= 4;
+      }
+      ensure(50);
+      if(tipo==='gramatica'){
+        escribir(n+'. ¿Es correcta esta frase? "'+(q.enunciado||'')+'"', { font:fB });
+        escribir('Respuesta: '+(q.correcta?'frase CORRECTA':'frase INCORRECTA')+'  [correcta]', { x:M+12, size:S.o, font:fB });
+      } else if(tipo==='ortografia'){
+        escribir(n+'. ¿Qué palabra está mal escrita?'+(q.enunciado?' "'+q.enunciado.replace(/[\[\]*_]/g,'')+'"':''), { font:fB });
+        escribir((q.palabras||[]).map((pl,k)=>(k+1)+'. '+pl.texto+(pl.incorrecta?'  [mal]':'')).join('     '), { x:M+12, size:S.o });
+        escribir('Respuesta: '+respuestaCorrectaTexto(q), { x:M+12, size:S.o, font:fB });
+      } else {
+        escribir(n+'. '+(q.enunciado||'(ver imagen)'), { font:fB });
+        if(q.imagenes && q.imagenes.length){
+          for(const durl of q.imagenes){
+            const img = await embedImagen(doc, durl);
+            if(!img){ escribir('(imagen: ver en la app)', { x:M+12, size:8, color:gris }); continue; }
+            const maxW = compacto?200:250, maxH = compacto?110:140;
+            const esc = Math.min(1, maxW/img.width, maxH/img.height);
+            const w = img.width*esc, h = img.height*esc;
+            ensure(h+4); page.drawImage(img,{ x:M+12, y:y-h, width:w, height:h }); y -= h+4;
+          }
+        }
+        (q.opciones||[]).forEach((op,oi)=>{
+          const ok = oi===q.correcta;
+          escribir(LETRAS[oi]+') '+op+(ok?'  [correcta]':''), { x:M+12, size:S.o, font: ok?fB:fR });
+        });
+      }
+      if(opts.explicaciones!==false && q.explicacion){
+        escribir('Explicación: '+stripRich(q.explicacion), { x:M+12, size:S.e, font:fI, color:gris });
+      }
+      y -= S.sep;
+    }
+    const paginas = doc.getPages();
+    paginas.forEach((pg,i)=> pg.drawText(pdfSafe(titulo).slice(0,90)+' - pág. '+(i+1)+'/'+paginas.length, { x:M, y:20, size:7.5, font:fR, color:gris }));
+    const blob = new Blob([await doc.save()], { type:'application/pdf' });
+    const slug = pdfSafe(titulo).normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,60) || 'tema';
+    descargarBlob(blob, 'opotest-apuntes-'+slug+'.pdf');
+    showToast('PDF del tema generado ✓ ('+lista.length+' preguntas, '+paginas.length+' pág.)');
+  }catch(err){
+    console.error(err);
+    showToast('No se pudo generar el PDF: '+(err.message||'error'));
+  }
+}
+function openTemaPDFModal(){
+  if(!isAdmin) return;
+  const overlay = document.createElement('div');
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:999;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:24px 12px;';
+  const cerrar = ()=>{ if(overlay.parentNode) overlay.parentNode.removeChild(overlay); };
+  overlay.onclick = e=>{ if(e.target===overlay) cerrar(); };
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--bg-panel);border:1px solid var(--line);border-radius:6px;padding:18px;max-width:460px;width:100%;';
+  overlay.appendChild(box);
+  const h = document.createElement('h3'); h.style.cssText = 'font-family:var(--font-display);color:var(--amber-ink);text-transform:uppercase;margin:0 0 6px;'; h.textContent = '📖 Apuntes de un tema (PDF)';
+  box.appendChild(h);
+  const info = document.createElement('p'); info.style.cssText = 'font-size:13px;color:var(--cream-dim);margin:0 0 12px;';
+  info.textContent = 'Todas las preguntas del tema con su respuesta correcta y su explicación, en blanco y negro y con letra pequeña para ahorrar tinta y papel.';
+  box.appendChild(info);
+  const st = { cat: (testsBancoFiltro && testsBancoFiltro.categoria) || 'conocimientos', tema:'', subtema:'', explicaciones:true, compacto:true };
+  if(testsBancoFiltro && testsBancoFiltro.tema) st.tema = String(testsBancoFiltro.tema);
+  const mkSel = (label)=>{ const w = document.createElement('div'); w.style.cssText='margin:0 0 10px;'; const l = document.createElement('label'); l.style.cssText='display:block;font-size:12px;color:var(--cream-dim);margin-bottom:3px;'; l.textContent=label; const sel = document.createElement('select'); sel.style.width='100%'; w.appendChild(l); w.appendChild(sel); box.appendChild(w); return sel; };
+  const catSel = mkSel('Categoría'), temaSel = mkSel('Tema'), subSel = mkSel('Subtema (opcional)');
+  const mkChk = (clave, texto)=>{
+    const l = document.createElement('label'); l.style.cssText = 'display:flex;gap:8px;align-items:flex-start;margin:0 0 8px;font-size:14px;color:var(--cream);cursor:pointer;';
+    const c = document.createElement('input'); c.type='checkbox'; c.checked = st[clave]; c.onchange = ()=>{ st[clave] = c.checked; };
+    l.appendChild(c); l.appendChild(document.createTextNode(texto)); box.appendChild(l);
+  };
+  mkChk('explicaciones','Incluir las explicaciones');
+  mkChk('compacto','Modo ahorro: letra más pequeña y márgenes reducidos');
+  const cuenta = document.createElement('p'); cuenta.style.cssText='font-family:var(--font-mono);font-size:12px;color:var(--cream-dim);margin:6px 0 0;'; box.appendChild(cuenta);
+  const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:14px;';
+  const no = document.createElement('button'); no.type='button'; no.className='btn ghost'; no.textContent='Cancelar'; no.onclick = cerrar;
+  const si = document.createElement('button'); si.type='button'; si.className='btn'; si.textContent='Generar PDF';
+  si.onclick = ()=>{ cerrar(); exportarTemaPDF(st.cat, st.tema, st.subtema, { explicaciones: st.explicaciones, compacto: st.compacto }); };
+  row.appendChild(no); row.appendChild(si); box.appendChild(row);
+  const opt = (sel, v, t, selected)=>{ const o=document.createElement('option'); o.value=v; o.textContent=t; if(selected) o.selected=true; sel.appendChild(o); };
+  const pintar = ()=>{
+    catSel.innerHTML=''; TEST_CATEGORIAS.forEach(c=> opt(catSel, c.key, c.label, c.key===st.cat));
+    temaSel.innerHTML=''; opt(temaSel,'', testCatTemas(st.cat) ? 'Todo el banco de la categoría' : 'Sin temas en esta categoría', !st.tema);
+    for(let i=1;i<=testCatTemas(st.cat);i++){ const t = testCatTemaObj(st.cat,i); const n = preguntasDeTema(st.cat,i,'').length; opt(temaSel, String(i), t.nombre+' ('+n+')', String(i)===String(st.tema)); }
+    subSel.innerHTML=''; const ss = st.tema ? testCatSubtemas(st.cat, Number(st.tema)) : [];
+    opt(subSel,'','Todos los subtemas', !st.subtema);
+    ss.forEach((nm,i)=> opt(subSel, String(i+1), nm+' ('+preguntasDeTema(st.cat,st.tema,i+1).length+')', String(i+1)===String(st.subtema)));
+    subSel.parentNode.style.display = ss.length ? '' : 'none';
+    const n = preguntasDeTema(st.cat, st.tema, st.subtema).length;
+    cuenta.textContent = n+' pregunta'+(n===1?'':'s')+' en el PDF';
+    si.disabled = !n;
+  };
+  catSel.onchange = ()=>{ st.cat = catSel.value; st.tema=''; st.subtema=''; pintar(); };
+  temaSel.onchange = ()=>{ st.tema = temaSel.value; st.subtema=''; pintar(); };
+  subSel.onchange = ()=>{ st.subtema = subSel.value; pintar(); };
+  pintar();
   document.body.appendChild(overlay);
 }
 

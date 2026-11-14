@@ -107,7 +107,7 @@ futuro hacia una plataforma de test multiusuario.
   desde PDF (IA)" arriba, puedes subir un PDF — temario oficial, un examen ya corregido o un
   simulacro de test— y pedirle a la IA (Gemini, la misma clave/modelo que usas para transcribir
   fotos) que proponga varias preguntas de golpe para la categoría que elijas, en vez de una a una.
-- Eliges la **categoría de destino**, cuántas preguntas pedir (hasta 60 por PDF) y, si quieres,
+- Eliges la **categoría de destino**, cuántas preguntas pedir (hasta 150 por PDF) y, si quieres,
   instrucciones adicionales en texto libre (p. ej. "solo del Tema 4", "prioriza las que aparecen
   falladas en el examen"). La IA usa el temario que ya tienes configurado en esa categoría para
   intentar clasificar cada pregunta por tema/subtema automáticamente.
@@ -516,6 +516,16 @@ tener una base fiable; a partir de ahí, las aperturas son incrementales.
     palabra (ortografía) o frase (gramática) marcada al revés cuenta como
     fallo, y el resultado es **Apto** (0–5 fallos) o **No apto** (6 o más
     fallos) — el límite se cuenta por separado en cada una de las dos.
+
+## Apuntes de un tema en PDF e imagen PNG por pregunta (añadido)
+- En **Tests → Banco** (solo admin) hay un botón **"📖 Apuntes de un tema (PDF)"**. Eliges categoría, tema y,
+  si quieres, subtema, y se descarga **un solo PDF** con todas sus preguntas, la respuesta correcta (en
+  negrita con `[correcta]`) y su explicación. Va en blanco y negro, con letra pequeña y márgenes ajustados
+  ("modo ahorro") para gastar poca tinta y papel; las preguntas se agrupan por subtema.
+- Cada tarjeta del Banco tiene ahora su botón **"🧾 PNG con respuesta"** (también sigue en el menú Compartir
+  de la vista de la pregunta). La librería de imágenes se precarga al abrir el Banco y la imagen generada se
+  guarda en memoria, así que ya no hay que pulsar dos veces: si el navegador no deja compartir, se descarga.
+- No requiere cambios en `firestore.rules`.
 
 ## Cosas pendientes / ideas para más adelante
 
