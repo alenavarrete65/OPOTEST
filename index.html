@@ -2860,17 +2860,9 @@ async function exportQuestionPNG(q, withAnswer){
       pngCache.set(clave, blob);
     }
     const file = new File([blob], filename, { type:'image/png' });
-    // En móvil se intenta compartir; si el navegador ya no considera que haya un gesto del usuario
-    // (la generación tarda), se descarga directamente en vez de fallar y obligar a repetir.
-    let compartido = false;
-    if(navigator.canShare && navigator.canShare({ files:[file] }) && (!navigator.userActivation || navigator.userActivation.isActive)){
-      try{ await navigator.share({ files:[file], title: withAnswer ? 'Solución OpoTest' : 'Pregunta OpoTest' }); compartido = true; }
-      catch(shareErr){ if(shareErr && shareErr.name==='AbortError') return; }
-    }
-    if(!compartido){
-      descargarBlob(blob, filename);
-      showToast('Imagen descargada ✓');
-    }
+    // Descarga directa (sin menú de compartir del sistema).
+    descargarBlob(blob, filename);
+    showToast('Imagen descargada ✓');
   }catch(err){
     console.error(err);
     showToast(err.message || 'No se pudo exportar la imagen.');
