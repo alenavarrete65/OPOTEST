@@ -1316,7 +1316,7 @@ function renderIAKeyPanel(container, stateObj, opts){
   const gemModelField = document.createElement('div'); gemModelField.className='test-field';
   gemModelField.innerHTML = '<label>Modelo</label>';
   const gemModelInput = document.createElement('input'); gemModelInput.type='text'; gemModelInput.value = getGeminiModel();
-  gemModelInput.onchange = ()=> setGeminiModel(gemModelInput.value.trim() || 'gemini-3.6-flash');
+  gemModelInput.onchange = ()=> setGeminiModel(gemModelInput.value.trim() || 'gemini-3.5-flash-lite');
   gemModelField.appendChild(gemModelInput); gemRow.appendChild(gemModelField);
   bodyDiv.appendChild(gemRow);
 
@@ -1742,7 +1742,7 @@ function createImageUploaderField(imagesArr, repaint, labelText){
    Basta con rellenar UNA clave para que la app funcione igual que antes; las demás son opcionales. */
 function getGeminiKey(){ try{ return localStorage.getItem('opotest-gemini-key') || ''; }catch(e){ return ''; } }
 function setGeminiKey(v){ try{ localStorage.setItem('opotest-gemini-key', v); }catch(e){} }
-function getGeminiModel(){ try{ return localStorage.getItem('opotest-gemini-model') || 'gemini-3.6-flash'; }catch(e){ return 'gemini-3.6-flash'; } }
+function getGeminiModel(){ try{ return localStorage.getItem('opotest-gemini-model') || 'gemini-3.5-flash-lite'; }catch(e){ return 'gemini-3.5-flash-lite'; } }
 function setGeminiModel(v){ try{ localStorage.setItem('opotest-gemini-model', v); }catch(e){} }
 // OpenRouter (openrouter.ai): agrega decenas de modelos de varias empresas bajo una sola clave, y
 // varios de ellos (marcados ":free" o el router "openrouter/free") no cuestan nada, con su propia
@@ -1773,27 +1773,54 @@ function limpiarJsonIA(texto){ return (texto||'').trim().replace(/^```json/i,'')
    {tipo:'texto', texto} | {tipo:'imagen', mime, b64} | {tipo:'pdf', b64, nombre}
    Cada función llamarXxx() de abajo la traduce al formato concreto de su API y devuelve el texto
    de la respuesta (sin parsear todavía: eso lo hace quien llama a llamarIAConFallback). ---- */
+// Modelos de respaldo si el elegido falla (503 saturado, 429 cuota, 404 inexistente). Orden de preferencia.
+// Si Google retira alguno, simplemente dará 404 y se salta al siguiente; edita esta lista cuando quieras.
+const GEMINI_MODELOS_RESPALDO = ['gemini-3.5-flash-lite','gemini-2.5-flash','gemini-3.8-flash'];
 async function llamarGemini(contenido, opts){
   const apiKey = getGeminiKey();
   if(!apiKey) throw new Error('Gemini: no hay clave configurada.');
-  const model = getGeminiModel();
   const parts = contenido.map(c=>{
     if(c.tipo==='texto') return {text:c.texto};
     return {inline_data:{ mime_type: c.tipo==='pdf' ? 'application/pdf' : (c.mime||'image/jpeg'), data:c.b64 }};
   });
-  const resp = await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent?key='+encodeURIComponent(apiKey), {
-    method:'POST',
-    headers:{ 'content-type':'application/json' },
-    body: JSON.stringify({
-      contents:[{ parts }],
-      generationConfig:{ temperature: opts.temperature, maxOutputTokens: opts.maxTokens }
-    })
-  });
-  if(!resp.ok){
-    const errTxt = await resp.text().catch(()=> '');
-    throw new Error('Gemini ('+resp.status+'): '+errTxt.slice(0,200));
+  // Modelo elegido por el usuario primero y, si está saturado/no disponible, los de respaldo (sin repetir).
+  const modelos = [getGeminiModel()].concat(GEMINI_MODELOS_RESPALDO).filter((m,i,a)=> m && a.indexOf(m)===i);
+  let data = null, ultimoError = null;
+  for(const model of modelos){
+    // Hasta 2 intentos por modelo: el segundo, tras una pausa, solo si el fallo es temporal (500/503/504 o red).
+    for(let intento=0; intento<2; intento++){
+      let resp;
+      try{
+        resp = await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent?key='+encodeURIComponent(apiKey), {
+          method:'POST',
+          headers:{ 'content-type':'application/json' },
+          body: JSON.stringify({
+            contents:[{ parts }],
+            generationConfig:{ temperature: opts.temperature, maxOutputTokens: opts.maxTokens }
+          })
+        });
+      }catch(e){
+        ultimoError = new Error('Gemini ('+model+'): error de red.');
+        if(intento===0){ await new Promise(r=>setTimeout(r, 1500)); continue; }
+        break;
+      }
+      if(resp.ok){ data = await resp.json(); break; }
+      const errTxt = await resp.text().catch(()=> '');
+      let msgApi = ''; try{ msgApi = (JSON.parse(errTxt).error||{}).message || ''; }catch(e){}
+      const detalle = (msgApi || errTxt).slice(0,160);
+      ultimoError = new Error('Gemini ('+resp.status+', '+model+'): '+(resp.status===503 ? 'modelo saturado ahora mismo. ' : '')+detalle);
+      // Clave mala o petición inválida: cambiar de modelo no ayuda, se corta aquí.
+      if(resp.status===400 || resp.status===401 || resp.status===403) throw ultimoError;
+      // Fallo temporal del servidor: reintento una vez con pausa antes de pasar al siguiente modelo.
+      if((resp.status===500 || resp.status===503 || resp.status===504) && intento===0){
+        await new Promise(r=>setTimeout(r, 1500));
+        continue;
+      }
+      break; // 429 (cuota de ese modelo), 404 (modelo inexistente) u otro: probar el siguiente modelo
+    }
+    if(data) break;
   }
-  const data = await resp.json();
+  if(!data) throw ultimoError || new Error('Gemini: no se pudo completar la petición.');
   const cand = (data.candidates||[])[0];
   const textPart = cand && cand.content && (cand.content.parts||[]).find(p=>typeof p.text==='string');
   if(!textPart) throw new Error('Gemini no devolvió texto (posible bloqueo de seguridad o cuota agotada).');
